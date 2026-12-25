@@ -1,0 +1,84 @@
+/// What this library asks of Windows.
+namespace elevate
+
+/// The system calls. On other systems there are none, and everything here says that it can't.
+pub extern service ElevateSys {
+    @target(os = "windows")
+    priv fn create_named_pipe(
+        @ptr name: [u16],
+        open_mode: u32,
+        pipe_mode: u32,
+        most: u32,
+        out_size: u32,
+        in_size: u32,
+        timeout: u32,
+        security: Option<WinPtr>,
+    ) -> u64 = "CreateNamedPipeW";
+    @target(os = "windows")
+    priv fn connect_pipe(pipe: u64, overlapped: Option<WinPtr>) -> i32 = "ConnectNamedPipe";
+    @target(os = "windows")
+    priv fn client_process(pipe: u64, mut id: u32) -> i32 = "GetNamedPipeClientProcessId";
+    @target(os = "windows")
+    priv fn create_file(
+        @ptr path: [u16],
+        access: u32,
+        share: u32,
+        security: Option<WinPtr>,
+        creation: u32,
+        flags: u32,
+        template: u64,
+    ) -> u64 = "CreateFileW";
+    @target(os = "windows")
+    priv fn set_pipe_state(pipe: u64, mut mode: u32, most: Option<WinPtr>, after: Option<WinPtr>) -> i32 = "SetNamedPipeHandleState";
+    @target(os = "windows")
+    priv fn read_file(
+        handle: Option<WinPtr>,
+        @ptr mut buf: [u8],
+        to_read: u32,
+        mut bytes_read: Option<WinU32Out>,
+        overlapped: Option<WinPtr>,
+    ) -> i32 = "ReadFile";
+    @target(os = "windows")
+    priv fn write_file(
+        handle: Option<WinPtr>,
+        @ptr buf: [u8],
+        to_write: u32,
+        mut bytes_written: Option<WinU32Out>,
+        @ptr mut overlapped: Option<[u64]>,
+    ) -> i32 = "WriteFile";
+    @target(os = "windows")
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    @target(os = "windows")
+    priv fn get_last_error() -> u32 = "GetLastError";
+    @target(os = "windows")
+    priv fn this_process() -> u32 = "GetCurrentProcessId";
+    @target(os = "windows")
+    priv fn process_id(process: u64) -> u32 = "GetProcessId";
+    @target(os = "windows")
+    priv fn wait_for(handle: u64, timeout_ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os = "windows")
+    priv fn process_heap() -> u64 = "GetProcessHeap";
+    @target(os = "windows")
+    priv fn heap_alloc(heap: u64, flags: u32, bytes: u64) -> Option<WinPtr> = "HeapAlloc";
+    @target(os = "windows")
+    priv fn heap_free(heap: u64, flags: u32, memory: Option<WinPtr>) -> i32 = "HeapFree";
+    @target(os = "windows")
+    priv fn copy_in(to: u64, @ptr from: [u16], bytes: u64) = "RtlMoveMemory";
+    @target(os = "windows")
+    priv fn shell_execute(@ptr mut info: [u64]) -> i32 = "ShellExecuteExW";
+    @target(os = "windows")
+    priv fn is_admin() -> i32 = "IsUserAnAdmin";
+}
+
+@derive(Copy)
+@repr(transparent)
+priv struct WinPtr {
+    priv addr: u64
+}
+
+@repr(C)
+priv struct WinU32Out {
+    value: u32
+}
+
+priv fn ptr(addr: u64) -> Option<WinPtr> { .Some(WinPtr { addr }) }

@@ -1,0 +1,294 @@
+/// Windows can't raise the rights of a program that already runs, so a program that needs those of
+/// an administrator starts a second process, after the system has asked the person, and tells it
+/// what to do. This is that start and the channel between both.
+namespace elevate
+
+/// The largest frame, in bytes. A longer one ends the channel.
+pub const FRAME_MAX: u64 = 1048576
+/// `Link.waiting` over this means that the other side isn't reading: a good moment to stop sending.
+pub const ENOUGH: u64 = 262144
+
+/// The other process has this long to come, once the person has said yes.
+priv const COME_MS: u64 = 20000
+priv const PIPE_SIZE: u32 = 262144
+priv const READ_MAX: u64 = 65536
+priv const PREFIX: str = "\\\\.\\pipe\\elevate-"
+priv const NO_HANDLE: u64 = 0xFFFFFFFFFFFFFFFF
+
+pub struct ElevateError {
+    message: str
+    /// The person said no when Windows asked.
+    refused: bool = false
+}
+
+/// Bytes with a meaning, which `kind` tells. Both sides agree on the kinds.
+pub struct Frame {
+    kind: u8
+    data: Vec<u8>
+}
+
+/// One end of the channel. Nothing in it waits: call `turn` often.
+pub struct Link {
+    priv pipe: u64
+    /// The process with the rights, for who started it.
+    priv process: u64
+    priv input: std.bytes.Bytes
+    priv output: std.bytes.Bytes
+    priv gone: bool
+}
+
+/// A channel that nobody has joined yet. `start` is what most programs need instead.
+pub struct Offer {
+    /// What the other process has to give to `join`.
+    name: str
+    priv pipe: u64
+}
+
+/// Whether this process has the rights of an administrator already.
+pub fn is_elevated() -> bool needs { ElevateSys } {
+    if std.os.target() != .Windows { return false }
+    ElevateSys.is_admin() != 0
+}
+
+/// Starts `program`, by its full path, as administrator with `args` and the name of the channel after
+/// them. Its window, if it has any, is hidden. Waits while Windows asks the person, and until the
+/// program calls `join`.
+pub fn start(program: str, args: [str]) -> Link needs { ElevateSys, std.sys.Random, std.sys.Clock } fails { ElevateError } {
+    let there = offer()?
+    let process: u64 = try { run_as_admin(program, args, there.name)? } catch { e => {
+        there.close()
+        fail e
+    } }
+    if std.os.target() != .Windows { return Link.over(0, process) }
+    // Another program of the person could have got to the channel first.
+    there.accept(ElevateSys.process_id(process), process)?
+}
+
+/// Makes a channel with a name that can't be guessed, for one process of this computer.
+pub fn offer() -> Offer needs { ElevateSys, std.sys.Random } fails { ElevateError } {
+    if std.os.target() != .Windows { fail ElevateError { message: "this is only for Windows" } }
+    let name: str = PREFIX
+    let random = try { std.sys.Random.bytes(16)? } catch { _ => fail ElevateError { message: "no random numbers" } }
+    for b in random { name.push(hex(b)) }
+    // PIPE_ACCESS_DUPLEX and FILE_FLAG_FIRST_PIPE_INSTANCE: it fails if the name exists. Then
+    // PIPE_NOWAIT and PIPE_REJECT_REMOTE_CLIENTS, and a single instance.
+    let pipe = ElevateSys.create_named_pipe(std.sys.utf8_to_utf16_nul(name).view_of(), 0x80003, 0x9, 1, PIPE_SIZE, PIPE_SIZE, 0, .None)
+    if pipe == NO_HANDLE { fail failure("the channel can't be made") }
+    let _ = ElevateSys.connect_pipe(pipe, .None)
+    Offer { name, pipe }
+}
+
+/// Waits up to 20 seconds for the process with the number `id`, and refuses any other. `process` is
+/// a handle of it that the `Link` closes, or 0.
+pub fn Offer.accept(move o: Offer, id: u32, process: u64) -> Link needs { ElevateSys, std.sys.Clock } fails { ElevateError } {
+    if std.os.target() != .Windows { fail ElevateError { message: "this is only for Windows" } }
+    let link = Link.over(o.pipe, process)
+    let start: u64 = std.sys.Clock.now()
+    loop {
+        // ERROR_PIPE_CONNECTED, and ERROR_NO_DATA when it came and left.
+        let code: u32 = if ElevateSys.connect_pipe(o.pipe, .None) != 0 { 0 } else { ElevateSys.get_last_error() }
+        if code == 535 { break }
+        let late: bool = std.sys.Clock.now() - start > COME_MS * 1000000
+        if code == 232 || late || (process != 0 && ElevateSys.wait_for(process, 0) == 0) {
+            link.close()
+            fail ElevateError { message: "the administrator process did not answer" }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    let who: u32 = 0
+    if ElevateSys.client_process(o.pipe, mut who) == 0 || who != id {
+        link.close()
+        fail ElevateError { message: "another program answered instead of the administrator process" }
+    }
+    link
+}
+
+/// Nobody will come.
+pub fn Offer.close(move o: Offer) needs { ElevateSys } {
+    if std.os.target() != .Windows { return }
+    let _ = ElevateSys.close_handle(o.pipe)
+}
+
+/// The channel called `name`, in the process that was started for it.
+pub fn join(name: str) -> Link needs { ElevateSys } fails { ElevateError } {
+    if std.os.target() != .Windows { fail ElevateError { message: "this is only for Windows" } }
+    if !is_name(name) { fail ElevateError { message: "that isn't one of these channels" } }
+    // Reading and writing, OPEN_EXISTING, and SECURITY_IDENTIFICATION: who made the pipe can ask who
+    // we are, but not act with our rights.
+    let pipe = ElevateSys.create_file(std.sys.utf8_to_utf16_nul(name).view_of(), 0xC0000000, 0, .None, 3, 0x110000, 0)
+    if pipe == NO_HANDLE { fail failure("the channel can't be opened") }
+    let nowait: u32 = 1
+    if ElevateSys.set_pipe_state(pipe, mut nowait, .None, .None) == 0 {
+        let e = failure("the channel can't be used")
+        let _ = ElevateSys.close_handle(pipe)
+        fail e
+    }
+    Link.over(pipe, 0)
+}
+
+priv fn Link.over(pipe: u64, process: u64) -> Link {
+    Link { pipe, process, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new(), gone: false }
+}
+
+/// Queues a frame; `turn` sends it. A longer one than `FRAME_MAX` goes in several of the same kind.
+pub fn Link.send(mut l: Link, kind: u8, data: [u8]) {
+    let from: u64 = 0
+    loop {
+        let to = std.num.min(data.len(), from + FRAME_MAX)
+        let size = to - from
+        l.output.push_byte(kind)
+        l.output.push_u32_le(size.to_u32())
+        l.output.push_bytes(data[from..to])
+        from = to
+        if from >= data.len() { return }
+    }
+}
+
+/// How much is queued.
+pub fn Link.waiting(l: Link) -> u64 { l.output.len() }
+
+/// Sends what fits and takes what has come, without waiting. Whether something moved.
+pub fn Link.turn(mut l: Link) -> bool needs { ElevateSys } {
+    if std.os.target() != .Windows || l.gone { return false }
+    let sent: u64 = l.push_out()
+    let got: u64 = 0
+    // Until it is empty, or there is enough to work with.
+    while l.input.len() < FRAME_MAX + 5 {
+        let before = l.input.len()
+        l.input.resize(before + READ_MAX, 0)
+        let n: Option<WinU32Out> = .Some(WinU32Out { value: 0 })
+        let ok = ElevateSys.read_file(ptr(l.pipe), mut l.input.slice_mut(before, before + READ_MAX), READ_MAX.to_u32(), mut n, .None) != 0
+        let code = if ok { 0u32 } else { ElevateSys.get_last_error() }
+        let took: u64 = match n { .Some(v) => if ok { v.value.to_u64() } else { 0 }, .None => 0 }
+        l.input.truncate(before + took)
+        got += took
+        if !ok && code != 232 { l.gone = true }
+        if took == 0 { break }
+    }
+    sent + got > 0
+}
+
+priv fn Link.push_out(mut l: Link) -> u64 needs { ElevateSys } {
+    if std.os.target() != .Windows { return 0 }
+    let done: u64 = 0
+    let size: u64 = READ_MAX
+    // Windows takes nothing of a piece that doesn't fit whole, so smaller ones are tried.
+    while size > 0 && done < l.output.len() {
+        size = std.num.min(size, l.output.len() - done)
+        let n: Option<WinU32Out> = .Some(WinU32Out { value: 0 })
+        let overlapped: Option<[u64]> = .None
+        if ElevateSys.write_file(ptr(l.pipe), l.output.view_range(done, done + size), size.to_u32(), mut n, mut overlapped) == 0 {
+            // What came before the other side left can still be read, and that reading tells the end.
+            l.output.clear()
+            return done
+        }
+        let took: u64 = match n { .Some(v) => v.value.to_u64(), .None => 0 }
+        done += took
+        if took < size { size /= 2 }
+    }
+    l.output.consume(done)
+    done
+}
+
+/// The next frame that has come whole.
+pub fn Link.next(mut l: Link) -> Option<Frame> {
+    if l.input.len() < 5 { return .None }
+    let size: u64 = 0
+    for i in 0u64..4 { size |= l.input.byte(1 + i).to_u64() << (8 * i) }
+    if size > FRAME_MAX {
+        l.gone = true
+        l.input.clear()
+        return .None
+    }
+    if l.input.len() < 5 + size { return .None }
+    let data: Vec<u8> = Vec.with_capacity<u8>(size)
+    for b in l.input.view_range(5, 5 + size) { data.push(b) }
+    let frame = Frame { kind: l.input.byte(0), data }
+    l.input.consume(5 + size)
+    .Some(frame)
+}
+
+/// The other side closed the channel or ended. Frames that came before can still be in `next`.
+pub fn Link.is_gone(l: Link) -> bool { l.gone }
+
+/// Sends what is queued, for `ms` at most, and closes this end. The other process goes on until it
+/// sees it.
+pub fn Link.finish(mut l: Link, ms: u64) needs { ElevateSys, std.sys.Clock } {
+    let start: u64 = std.sys.Clock.now()
+    while !l.gone && l.output.len() > 0 && std.sys.Clock.now() - start < ms * 1000000 {
+        if !l.turn() { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    l.close()
+}
+
+/// Closes this end now. What the other side hasn't read is lost.
+pub fn Link.close(mut l: Link) needs { ElevateSys } {
+    if std.os.target() != .Windows { return }
+    if l.pipe != 0 { let _ = ElevateSys.close_handle(l.pipe) }
+    if l.process != 0 { let _ = ElevateSys.close_handle(l.process) }
+    l.pipe = 0
+    l.process = 0
+    l.gone = true
+}
+
+/// Asks Windows to run it, which asks the person. Gives a handle of the process.
+priv fn run_as_admin(program: str, args: [str], name: str) -> u64 needs { ElevateSys } fails { ElevateError } {
+    if std.os.target() != .Windows { fail ElevateError { message: "this is only for Windows" } }
+    let texts: Vec<Vec<u16>> = [
+        std.sys.utf8_to_utf16_nul("runas"), std.sys.utf8_to_utf16_nul(program), std.sys.utf8_to_utf16_nul(argument_line(args, name)),
+    ]
+    let heap = ElevateSys.process_heap()
+    let kept: Vec<u64> = []
+    for text in texts {
+        let .Some(memory) = ElevateSys.heap_alloc(heap, 8, text.len() * 2) else { break }
+        ElevateSys.copy_in(memory.addr, text.view_of(), text.len() * 2)
+        kept.push(memory.addr)
+    }
+    // SHELLEXECUTEINFOW (112 bytes): its size with SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, the
+    // window, then the verb, the program, its arguments, the folder and SW_HIDE.
+    let info: [u64; 14] = [0u64; 14]
+    let ok: bool = false
+    let code: u32 = 8
+    if kept.len() == 3 {
+        info[0] = 112u64 | (0x140u64 << 32)
+        for i in 0u64..3 { info[2 + i] = kept[i] }
+        ok = ElevateSys.shell_execute(mut info) != 0
+        code = ElevateSys.get_last_error()
+    }
+    for addr in kept { ElevateSys.heap_free(heap, 0, ptr(addr)) }
+    if ok && info[13] != 0 { return info[13] }
+    // ERROR_CANCELLED.
+    if !ok && code == 1223 { fail ElevateError { message: "Windows did not get permission to run it as administrator", refused: true } }
+    fail ElevateError { message: "the administrator process did not start (Windows error $code)" }
+}
+
+/// The arguments as Windows takes them, in one text.
+priv fn argument_line(args: [str], name: str) -> str {
+    let cmd = std.sys.command("x")
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    std.sys.arg(mut cmd, name.clone())
+    let line = std.sys.win_command_line_for(cmd)
+    // Without the program, which goes apart.
+    let from = std.text.find_byte_in(line, 0, line.len(), ' ')
+    line[from + 1..line.len()].clone()
+}
+
+priv fn is_name(name: str) -> bool {
+    if !name.starts_with(PREFIX) || name.len() != PREFIX.len() + 32 { return false }
+    for i in PREFIX.len()..name.len() {
+        let b = name.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn hex(b: u8) -> str {
+    let digits = "0123456789abcdef"
+    let (high, low) = (b.to_u64() >> 4, b.to_u64() & 15)
+    "${digits[high..high + 1]}${digits[low..low + 1]}"
+}
+
+priv fn failure(what: str) -> ElevateError needs { ElevateSys } {
+    if std.os.target() != .Windows { return ElevateError { message: what.clone() } }
+    ElevateError { message: "$what (Windows error ${ElevateSys.get_last_error()})" }
+}

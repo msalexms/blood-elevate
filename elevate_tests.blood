@@ -1,0 +1,102 @@
+/// Both ends of the channel in one process, so that Windows asks nothing.
+namespace elevate
+
+priv fn pair() -> (Link, Link) needs { ElevateSys, std.sys.Random, std.sys.Clock } fails { ElevateError } {
+    let there = offer()?
+    let theirs = join(there.name)?
+    let ours = there.accept(if std.os.target() == .Windows { ElevateSys.this_process() } else { 0 }, 0)?
+    (ours, theirs)
+}
+
+priv fn wait_frame(mut from: Link, mut to: Link) -> Option<Frame> needs { ElevateSys, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 5000000000 {
+        let moved = from.turn()
+        moved = to.turn() || moved
+        if to.next() is .Some(f) { return .Some(Frame { kind: f.kind, data: f.data.clone() }) }
+        if to.is_gone() { return .None }
+        if !moved { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    .None
+}
+
+test "frames go and come whole, whatever their size" {
+    if std.os.target() == .Windows {
+        provide { ElevateSys, std.sys.Host } {
+            let (ours, theirs) = pair()?
+            ours.send(3, std.bytes.of_str("hello"))
+            ours.send(6, [])
+            let .Some(a) = wait_frame(mut ours, mut theirs) else { assert false; return }
+            assert a.kind == 3 && std.text.from_utf8_lossy(a.data.view_of()) == "hello"
+            let .Some(b) = wait_frame(mut ours, mut theirs) else { assert false; return }
+            assert b.kind == 6 && b.data.is_empty()
+            // More than fits in the pipe and in a frame: it comes in two.
+            let long: Vec<u8> = []
+            for i in 0u64..FRAME_MAX + 7 { long.push((i % 251).to_u8()) }
+            theirs.send(9, long.view_of())
+            let back: Vec<u8> = []
+            while back.len() < long.len() {
+                let .Some(part) = wait_frame(mut theirs, mut ours) else { break }
+                assert part.kind == 9
+                for byte in part.data { back.push(byte) }
+            }
+            assert back == long
+            assert theirs.waiting() == 0
+            ours.close()
+            theirs.close()
+        }
+    }
+}
+
+test "the end is seen after what came before it" {
+    if std.os.target() == .Windows {
+        provide { ElevateSys, std.sys.Host } {
+            let (ours, theirs) = pair()?
+            theirs.send(5, [7u8, 0, 0, 0])
+            let _ = theirs.turn()
+            let .Some(last) = wait_frame(mut theirs, mut ours) else { assert false; return }
+            assert last.kind == 5
+            theirs.finish(1000)
+            assert wait_frame(mut theirs, mut ours) is .None
+            assert ours.is_gone()
+            ours.close()
+        }
+    }
+}
+
+test "another process is refused, and so is a second one" {
+    if std.os.target() == .Windows {
+        provide { ElevateSys, std.sys.Host } {
+            let there = offer()?
+            let first = join(there.name)?
+            assert (try {
+                join(there.name)?
+                false
+            } catch { ElevateError { .. } => true })
+            let why: str = try {
+                there.accept(ElevateSys.this_process() + 1, 0)?
+                ""
+            } catch { ElevateError { message, .. } => message }
+            assert why.starts_with("another program")
+            let _ = first.turn()
+            assert first.is_gone()
+            first.close()
+        }
+    }
+}
+
+test "names, and the arguments as Windows takes them" {
+    provide { ElevateSys, std.sys.Host } {
+        assert !is_name("\\\\.\\pipe\\other") && !is_name("\\\\server\\pipe\\elevate-00112233445566778899aabbccddeeff")
+        assert is_name("\\\\.\\pipe\\elevate-00112233445566778899aabbccddeeff") && !is_name("\\\\.\\pipe\\elevate-00112233445566778899aabbccddee/f")
+        assert hex(0) == "00" && hex(175) == "af"
+        assert argument_line(["--serve", "a b"], "n") == "--serve \"a b\" n"
+        if std.os.target() != .Windows {
+            assert !is_elevated()
+            assert (try {
+                offer()?
+                false
+            } catch { ElevateError { .. } => true })
+        }
+    }
+}

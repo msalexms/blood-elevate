@@ -1,0 +1,15 @@
+/// A second process with administrator rights and a private channel to it, on Windows.
+Package {
+    name: "elevate"
+    version: "0.1.0"
+    src: "."
+    ffi: Ffi {
+        symbols: [
+            "CreateNamedPipeW", "ConnectNamedPipe", "GetNamedPipeClientProcessId", "CreateFileW", "SetNamedPipeHandleState",
+            "ReadFile", "WriteFile", "CloseHandle", "GetLastError", "GetCurrentProcessId", "GetProcessId",
+            "WaitForSingleObject", "GetProcessHeap", "HeapAlloc", "HeapFree", "RtlMoveMemory",
+            "ShellExecuteExW", "IsUserAnAdmin",
+        ]
+        windows: Link { libs: ["shell32"] }
+    }
+}
