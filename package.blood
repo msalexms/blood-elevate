@@ -1,7 +1,7 @@
 /// A second process with administrator rights and a private channel to it, on Windows.
 Package {
     name: "elevate"
-    version: "0.1.1"
+    version: "0.1.2"
     src: "."
     ffi: Ffi {
         symbols: [

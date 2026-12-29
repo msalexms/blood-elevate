@@ -2,7 +2,7 @@
 
 # blood-elevate
 
-[![CI](https://github.com/msalexms/blood-elevate/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-elevate/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-elevate?color=d3202f)](https://github.com/msalexms/blood-elevate/releases) ![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-d3202f) ![Platform: Windows](https://img.shields.io/badge/platform-Windows-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
+[![CI](https://github.com/msalexms/blood-elevate/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-elevate/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-elevate?color=d3202f)](https://github.com/msalexms/blood-elevate/releases) ![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-d3202f) ![Platform: Windows](https://img.shields.io/badge/platform-Windows-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
 
 **A second process with administrator rights, and a private channel to tell it what to do.**
 
@@ -18,13 +18,13 @@ Windows can't raise the rights of a program that already runs. So a program that
 
 ## Install
 
-Requires Blood 0.0.23. With Blood 0.0.19, use [`v0.1.0`](https://github.com/msalexms/blood-elevate/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
+Requires Blood 0.0.26. With Blood 0.0.23, use [`v0.1.1`](https://github.com/msalexms/blood-elevate/tree/v0.1.1); with Blood 0.0.19, [`v0.1.0`](https://github.com/msalexms/blood-elevate/tree/v0.1.0). Blood is pre-alpha, so expect this library to change with it.
 
 In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "elevate", source: .Git { url: "https://github.com/msalexms/blood-elevate", tag: "v0.1.1" }, allow_ffi: true }
+    Dep { name: "elevate", source: .Git { url: "https://github.com/msalexms/blood-elevate", tag: "v0.1.2" }, allow_ffi: true }
 ]
 ```
 
