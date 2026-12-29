@@ -24,7 +24,7 @@ In your `package.blood`:
 
 ```blood
 deps: [
-    Dep { name: "elevate", source: .Git { url: "https://github.com/msalexms/blood-elevate", tag: "v0.1.2" }, allow_ffi: true }
+    Dep { name: "elevate", source: .Git { url: "https://github.com/msalexms/blood-elevate", tag: "v0.1.2" }, caps: [.Clock, .Random], allow_ffi: true }
 ]
 ```
 
