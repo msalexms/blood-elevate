@@ -3,6 +3,7 @@
 # blood-elevate
 
 [![CI](https://github.com/msalexms/blood-elevate/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/msalexms/blood-elevate/actions/workflows/test.yml) [![Release](https://img.shields.io/github/v/release/msalexms/blood-elevate?color=d3202f)](https://github.com/msalexms/blood-elevate/releases) ![Blood 0.0.23](https://img.shields.io/badge/Blood-0.0.23-d3202f) ![Platform: Windows](https://img.shields.io/badge/platform-Windows-grey) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-grey)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/msalexms/blood-elevate.svg)](https://bloodpkg.org/pkg/msalexms/blood-elevate/)
 
 **A second process with administrator rights, and a private channel to tell it what to do.**
 
